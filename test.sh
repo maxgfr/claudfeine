@@ -34,6 +34,12 @@ contains() { # desc needle haystack
     *) no "$1" "*$2*" "$3" ;;
   esac
 }
+lacks() { # desc needle haystack
+  case "$3" in
+    *"$2"*) no "$1" "no $2" "$3" ;;
+    *) ok "$1" ;;
+  esac
+}
 
 # --- build a hermetic bin dir with stubs -----------------------------------
 tmp=$(mktemp -d)
@@ -41,20 +47,24 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 bin="$tmp/bin"
 mkdir -p "$bin"
 
-# stub agent: prints a marker + its args, exits with ${STUB_EXIT:-0}
+# stub agent: prints a marker + each argument in brackets, so that merged or split
+# arguments show, exits with ${STUB_EXIT:-0}
 make_agent() {
   cat >"$bin/$1" <<'EOF'
 #!/bin/sh
-printf 'STUB:%s\n' "$*"
+printf 'STUB:'
+[ $# -eq 0 ] || printf '[%s]' "$@"
+echo
 exit "${STUB_EXIT:-0}"
 EOF
   chmod +x "$bin/$1"
 }
 
-# stub inhibitor: skip leading flags, then exec the wrapped command
+# stub inhibitor: log the call, skip leading flags, then exec the wrapped command
 make_inhibitor() {
   cat >"$bin/$1" <<'EOF'
 #!/bin/sh
+[ -z "${INHIBIT_LOG:-}" ] || echo "${0##*/} $*" >>"$INHIBIT_LOG"
 while [ $# -gt 0 ]; do
   case "$1" in
     -*) shift ;;
@@ -107,8 +117,18 @@ run env PATH="/usr/bin:/bin" FEINE_TARGET=codex "$SCRIPT" --continue
 contains "not-found: codex install hint" "npm install -g @openai/codex" "$OUT"
 
 # --- 6. pass-through of args + exit code (via stubbed agent+inhibitor) ------
-run env PATH="$bin:/usr/bin:/bin" "$SCRIPT" foo "bar baz"
-contains "passthrough: args reach the agent" "STUB:foo bar baz" "$OUT"
+# macOS, whatever this runs on: section 9 covers Linux
+mac="$tmp/mac"
+mkdir -p "$mac"
+printf '#!/bin/sh\necho Darwin\n' >"$mac/uname"
+chmod +x "$mac/uname"
+# shellcheck disable=SC2016  # a literal dollar sign
+run env PATH="$mac:$bin:/usr/bin:/bin" INHIBIT_LOG="$tmp/mac.log" "$SCRIPT" foo "bar baz" "" 'q"$x' "two
+lines"
+# shellcheck disable=SC2016
+eq "passthrough: every argument reaches the agent as it is" 'STUB:[foo][bar baz][][q"$x][two
+lines]' "$OUT"
+contains "passthrough: caffeinate runs the agent" "caffeinate -dims claude foo" "$(cat "$tmp/mac.log")"
 eq "passthrough: exit 0 forwarded" 0 "$RC"
 
 run env PATH="$bin:/usr/bin:/bin" STUB_EXIT=42 "$SCRIPT" hi
