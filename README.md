@@ -34,7 +34,7 @@ There is a sibling, **`codexfeine`**, that does the exact same thing for OpenAI 
 | OS | Mechanism | What it blocks |
 | --- | --- | --- |
 | **macOS** | wraps the agent in `caffeinate -dims` | display, idle system, disk, and (on AC) system sleep, for the agent's lifetime |
-| **Linux** | wraps the agent in `systemd-inhibit --what=sleep:idle --mode=block` (falls back to `gnome-session-inhibit`, then to a plain run with a warning, also when the inhibitor is refused: container, WSL, SSH session) | system sleep + idle |
+| **Linux** | holds a `systemd-inhibit --what=sleep:idle --mode=block` lock while the agent runs, released within a second of its end (falls back to `gnome-session-inhibit`, then to a plain run with a warning, also when the inhibitor is refused: container, WSL, SSH session) | system sleep + idle |
 | **Windows** | the PowerShell wrapper calls Win32 `SetThreadExecutionState` and releases it in a `finally` block | system + display sleep |
 
 If the agent isn't installed, `claudfeine` tells you exactly how to install it and stops.

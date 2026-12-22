@@ -191,15 +191,12 @@ lin="$tmp/lin"
 mkdir -p "$lin"
 printf '#!/bin/sh\necho Linux\n' >"$lin/uname"
 cp "$bin/claude" "$lin/claude"
-# log the call, then refuse (INHIBIT_REFUSE names the tool) or run the command
-# that follows the options
+# The stubs log when the lock starts and ends. INHIBIT_REFUSE names the tools
+# that refuse, INHIBIT_PROBE_ONLY those that only accept `true`.
 for tool in systemd-inhibit gnome-session-inhibit; do
   cat >"$lin/$tool" <<'EOF'
 #!/bin/sh
-echo "${0##*/}" >>"$INHIBIT_LOG"
-case " $INHIBIT_REFUSE " in
-  *" ${0##*/} "*) echo "Failed to inhibit: Access denied" >&2; exit 1 ;;
-esac
+tool=${0##*/}
 while [ $# -gt 0 ]; do
   case "$1" in
     --inhibit | --reason) shift 2 ;;
@@ -207,27 +204,84 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-exec "$@"
+refuse=no
+case " $INHIBIT_REFUSE " in *" $tool "*) refuse=yes ;; esac
+case " $INHIBIT_PROBE_ONLY " in *" $tool "*) [ "$1" = true ] || refuse=yes ;; esac
+if [ "$refuse" = yes ]; then
+  echo "refused $tool" >>"$INHIBIT_LOG"
+  echo "Failed to inhibit: Access denied" >&2
+  exit 1
+fi
+echo "locked $tool" >>"$INHIBIT_LOG"
+"$@"
+rc=$?
+echo "released $tool" >>"$INHIBIT_LOG"
+exit "$rc"
 EOF
   chmod +x "$lin/$tool"
 done
 chmod +x "$lin/uname"
+# the agent also logs its run, so that the log shows what was locked meanwhile
+cat >"$lin/claude" <<'EOF'
+#!/bin/sh
+echo "agent" >>"$INHIBIT_LOG"
+printf 'STUB:'
+[ $# -eq 0 ] || printf '[%s]' "$@"
+echo
+[ -z "${STUB_PID:-}" ] || echo "$$" >"$STUB_PID"
+exit "${STUB_EXIT:-0}"
+EOF
+probe_only=''
 linux() { # refused-tools args...
   refuse=$1
   shift
   : >"$tmp/inhibit.log"
-  run env PATH="$lin:/usr/bin:/bin" INHIBIT_LOG="$tmp/inhibit.log" INHIBIT_REFUSE="$refuse" STUB_EXIT=7 "$SCRIPT" "$@"
+  run env PATH="$lin:/usr/bin:/bin" INHIBIT_LOG="$tmp/inhibit.log" INHIBIT_REFUSE="$refuse" INHIBIT_PROBE_ONLY="$probe_only" STUB_EXIT=7 "$SCRIPT" "$@"
+}
+released() { # tool: the lock ends soon after the agent
+  i=0
+  while ! grep -q "^released $1\$" "$tmp/inhibit.log"; do
+    i=$((i + 1))
+    [ "$i" -le 50 ] || return 1
+    sleep 0.1
+  done
+}
+# during_agent: the tools whose lock was held when the agent ran
+during_agent() {
+  awk '/^locked / { held[$2] = 1 } /^released / { delete held[$2] }
+    /^agent/ { for (t in held) printf "%s ", t; print "agent" }' "$tmp/inhibit.log"
 }
 linux "" a "b c"
-eq "linux: systemd-inhibit runs the agent once" "STUB:a b c" "$OUT"
+eq "linux: the agent runs once, with its arguments" "STUB:[a][b c]" "$OUT"
 eq "linux: exit code forwarded" 7 "$RC"
+eq "linux: systemd-inhibit holds the lock while the agent runs" "systemd-inhibit agent" "$(during_agent)"
+if released systemd-inhibit; then ok "linux: the lock ends with the agent"; else no "linux: the lock ends with the agent" released "$(cat "$tmp/inhibit.log")"; fi
 linux "systemd-inhibit" a "b c"
-eq "linux: a refused systemd-inhibit does not stop the agent" "STUB:a b c" "$OUT"
-contains "linux: gnome-session-inhibit is used instead" "gnome-session-inhibit" "$(cat "$tmp/inhibit.log")"
+eq "linux: a refused systemd-inhibit does not stop the agent" "STUB:[a][b c]" "$OUT"
+eq "linux: gnome-session-inhibit holds the lock instead" "gnome-session-inhibit agent" "$(during_agent)"
+if released gnome-session-inhibit; then ok "linux: that lock ends too"; else no "linux: that lock ends too" released "$(cat "$tmp/inhibit.log")"; fi
 linux "systemd-inhibit gnome-session-inhibit" a "b c"
-contains "linux: the agent still runs when every inhibitor is refused" "STUB:a b c" "$OUT"
+contains "linux: the agent still runs when every inhibitor is refused" "STUB:[a][b c]" "$OUT"
 contains "linux: and the user is warned" "sleep will NOT be blocked" "$OUT"
 eq "linux: exit code forwarded without an inhibitor" 7 "$RC"
+
+# an inhibitor that accepts a first try, then refuses
+probe_only="systemd-inhibit"
+linux "" a "b c"
+eq "linux: a late refusal of systemd-inhibit does not stop the agent" "STUB:[a][b c]" "$OUT"
+eq "linux: a late refusal falls back too" "gnome-session-inhibit agent" "$(during_agent)"
+probe_only="systemd-inhibit gnome-session-inhibit"
+linux "" a "b c"
+contains "linux: the agent runs after two late refusals" "STUB:[a][b c]" "$OUT"
+contains "linux: the user is warned after two late refusals" "sleep will NOT be blocked" "$OUT"
+eq "linux: exit code forwarded after two late refusals" 7 "$RC"
+probe_only=''
+
+# the agent takes the wrapper's process: a signal sent to one reaches the other
+env PATH="$lin:/usr/bin:/bin" INHIBIT_LOG="$tmp/inhibit.log" INHIBIT_REFUSE='' INHIBIT_PROBE_ONLY='' STUB_PID="$tmp/pid" "$SCRIPT" >/dev/null 2>&1 &
+wrapper=$!
+wait "$wrapper" || true
+eq "linux: the agent keeps the wrapper's process id" "$wrapper" "$(cat "$tmp/pid" 2>/dev/null)"
 
 # --- summary ----------------------------------------------------------------
 printf '\n%s passed, %s failed\n' "$pass" "$fail"

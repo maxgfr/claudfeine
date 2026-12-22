@@ -13,9 +13,10 @@
 #
 # Mechanisms (zero external dependencies, all OS built-ins):
 #   macOS  -> caffeinate -dims <agent>           (assertion lasts the child's life)
-#   Linux  -> systemd-inhibit --mode=block ...   (falls back to gnome-session-inhibit,
-#                                                  then to a plain run with a warning,
-#                                                  also when the inhibitor is refused)
+#   Linux  -> systemd-inhibit --mode=block ...   (held next to the agent; falls back to
+#                                                  gnome-session-inhibit, then to a plain
+#                                                  run with a warning, also when the
+#                                                  inhibitor is refused)
 #   Windows is handled by the PowerShell wrappers in windows/ (SetThreadExecutionState).
 #
 # https://github.com/maxgfr/claudfeine — MIT License.
@@ -204,9 +205,36 @@ fi
 
 # ---------------------------------------------------------------------------
 # Wrap the agent in an OS-appropriate keep-awake assertion, then `exec` so the
-# wrapper's exit status is the agent's, and the assertion is released the moment
-# the agent process ends (normal exit, crash, or signal).
+# wrapper's exit status is the agent's, and the assertion is released when the
+# agent process ends (normal exit, crash, or signal).
 # ---------------------------------------------------------------------------
+
+# Hold a lock in the background for as long as this process lives: `exec` turns it
+# into the agent, under the same process id. Returns once the lock is held, or fails
+# when the inhibitor refuses it, before the agent starts either way.
+hold_lock() { # inhibitor and its options
+  lock=$(mktemp -d) || return 1
+  if ! mkfifo "$lock/answer"; then
+    rm -rf "$lock"
+    return 1
+  fi
+  {
+    # Ctrl-C and the like are for the agent, which may go on after them.
+    # shellcheck disable=SC2016  # expanded by the inner sh
+    "$@" sh -c 'trap "" HUP INT QUIT
+      echo held >"$1"
+      while kill -0 "$2"; do sleep 1; done' sh "$lock/answer" "$$" || :
+    # Still there: the command never ran.
+    [ ! -p "$lock/answer" ] || echo refused >"$lock/answer"
+  } </dev/null >/dev/null 2>&1 &
+  # Opened by cat, not by this shell: a child that ends would interrupt it.
+  answer=$(cat "$lock/answer") || answer=''
+  rm -rf "$lock"
+  [ "$answer" != held ] || return 0
+  [ "$answer" != refused ] || wait
+  return 1
+}
+
 os=$(uname -s 2>/dev/null || echo unknown)
 why="${target} session running (claudfeine)"
 
@@ -217,25 +245,13 @@ case "$os" in
     exec caffeinate -dims "$target" "$@"
     ;;
   Linux)
-    # Each inhibitor is tried on `true` first: installed is not enough. Without
-    # a session bus (container, WSL) or the right to inhibit (SSH), it exits
-    # without ever starting the agent.
-    if systemd-inhibit --what=sleep:idle --who="$self" --why="$why" --mode=block true >/dev/null 2>&1; then
-      exec systemd-inhibit \
-        --what=sleep:idle \
-        --who="$self" \
-        --why="$why" \
-        --mode=block \
-        "$target" "$@"
-    elif gnome-session-inhibit --inhibit suspend:idle --reason "$why" true >/dev/null 2>&1; then
-      exec gnome-session-inhibit \
-        --inhibit suspend:idle \
-        --reason "$why" \
-        "$target" "$@"
-    else
+    # Installed is not enough: without a session bus (container, WSL) or the right
+    # to inhibit (SSH), an inhibitor exits without ever running its command.
+    if ! hold_lock systemd-inhibit --what=sleep:idle --who="$self" --why="$why" --mode=block &&
+      ! hold_lock gnome-session-inhibit --inhibit suspend:idle --reason "$why"; then
       warn "neither systemd-inhibit nor gnome-session-inhibit works here — sleep will NOT be blocked."
-      exec "$target" "$@"
     fi
+    exec "$target" "$@"
     ;;
   *)
     warn "unsupported OS '${os}' — running without sleep inhibition (use the PowerShell wrapper on Windows)."
