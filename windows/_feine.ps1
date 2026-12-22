@@ -75,8 +75,12 @@ public static extern uint SetThreadExecutionState(uint esFlags);
 
     $global:FeineExitCode = 1
     try {
-        [void][Feine.Power]::SetThreadExecutionState(
+        $previous = [Feine.Power]::SetThreadExecutionState(
             $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED)
+        # Zero means that Windows refused. On stderr: stdout is the agent's.
+        if ($previous -eq 0) {
+            [Console]::Error.WriteLine("${Name}: Windows refused to stay awake - sleep will NOT be blocked.")
+        }
         & $Target @Arguments
         $global:FeineExitCode = $LASTEXITCODE
     } finally {
