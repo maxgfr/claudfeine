@@ -34,7 +34,7 @@ There is a sibling, **`codexfeine`**, that does the exact same thing for OpenAI 
 | OS | Mechanism | What it blocks |
 | --- | --- | --- |
 | **macOS** | wraps the agent in `caffeinate -dims` | display, idle system, disk, and (on AC) system sleep, for the agent's lifetime |
-| **Linux** | wraps the agent in `systemd-inhibit --what=sleep:idle --mode=block` (falls back to `gnome-session-inhibit`, then to a plain run with a warning) | system sleep + idle |
+| **Linux** | wraps the agent in `systemd-inhibit --what=sleep:idle --mode=block` (falls back to `gnome-session-inhibit`, then to a plain run with a warning, also when the inhibitor is refused: container, WSL, SSH session) | system sleep + idle |
 | **Windows** | the PowerShell wrapper calls Win32 `SetThreadExecutionState` and releases it in a `finally` block | system + display sleep |
 
 If the agent isn't installed, `claudfeine` tells you exactly how to install it and stops.
@@ -96,10 +96,11 @@ codexfeine [codex arguments...]    # run Codex, keeping the machine awake
 claudfeine --feine-version         # print the wrapper version
 claudfeine --feine-help            # print wrapper help
 claudfeine --feine-install-alias   # alias claude→claudfeine (+ codex→codexfeine) in your shell rc
+claudfeine --feine-uninstall-alias # remove those aliases
 ```
 
-`--feine-version`, `--feine-help`, and `--feine-install-alias` are the **only** flags the wrapper
-interprets (the `--feine-` namespace can't collide with the agent's flags). Everything else is
+These `--feine-` flags are the **only** flags the wrapper
+interprets (the namespace can't collide with the agent's flags). Everything else is
 passed through unchanged.
 
 ## Make `claude` always caffeinated
@@ -111,7 +112,7 @@ wrapper (and `codex` is `codexfeine`):
 claudfeine --feine-install-alias
 ```
 
-It appends — idempotently, and without touching any alias you already have —
+It appends — idempotently, and without touching an alias or a function you already have —
 
 ```sh
 alias claude='claudfeine'
@@ -119,7 +120,7 @@ alias codex='codexfeine'
 ```
 
 to your shell's rc file (`~/.zshrc`, `~/.bashrc`, or `~/.config/fish/config.fish`, auto-detected
-from `$SHELL`). Restart your shell (or `source` the file) and `claude` keeps the machine awake for
+from `$SHELL`; `ZDOTDIR` and `XDG_CONFIG_HOME` are followed). Restart your shell (or `source` the file) and `claude` keeps the machine awake for
 the whole session. Only the aliases whose wrapper is actually on your `PATH` are written.
 
 > **Why an alias and not a program named `claude`?** An alias only affects what *you* type at an
@@ -134,8 +135,11 @@ startup file yourself. On **Windows** the helper isn't available — keep callin
 ## Uninstall
 
 ```sh
+claudfeine --feine-uninstall-alias      # first, if you installed the aliases
 brew uninstall claudfeine codexfeine    # if installed via Homebrew
 ```
+
+Otherwise `claude` would still be an alias of a command that is gone.
 
 For a manual install, remove the symlinks you created.
 

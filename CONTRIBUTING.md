@@ -21,7 +21,7 @@ macOS, Linux, and CI without needing `claude`/`codex` installed.
 
 - Keep it **pure POSIX `sh`** (no bashisms) and **zero-dependency**.
 - The wrapper must stay a **transparent pass-through**: the only flags it may interpret are
-  `--feine-version` and `--feine-help`.
+  the `--feine-*` ones listed by `--feine-help`.
 - Don't hand-edit the version strings — they are stamped on release by `.version-hook.sh`.
 
 ## Releases

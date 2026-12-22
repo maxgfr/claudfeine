@@ -4,21 +4,24 @@ on:
   push:
     branches:
       - main
+  pull_request:
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 jobs:
   test:
     name: Test
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: ShellCheck
+        if: runner.os == 'Linux'
         run: shellcheck -s sh claudfeine test.sh
 
       - name: Smoke tests
@@ -27,7 +30,12 @@ jobs:
   release:
     name: Release
     needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4

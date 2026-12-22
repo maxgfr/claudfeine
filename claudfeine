@@ -14,7 +14,8 @@
 # Mechanisms (zero external dependencies, all OS built-ins):
 #   macOS  -> caffeinate -dims <agent>           (assertion lasts the child's life)
 #   Linux  -> systemd-inhibit --mode=block ...   (falls back to gnome-session-inhibit,
-#                                                  then to a plain run with a warning)
+#                                                  then to a plain run with a warning,
+#                                                  also when the inhibitor is refused)
 #   Windows is handled by the PowerShell wrappers in windows/ (SetThreadExecutionState).
 #
 # https://github.com/maxgfr/claudfeine — MIT License.
@@ -64,6 +65,7 @@ Usage:
   ${self} --feine-version               print the wrapper version and exit
   ${self} --feine-help                  print this help and exit
   ${self} --feine-install-alias         alias claude->claudfeine, codex->codexfeine in your shell rc
+  ${self} --feine-uninstall-alias       remove the aliases added by --feine-install-alias
 
 Every other argument is passed straight through to ${target}.
 Example:  ${self} --continue        ${self} -p "summarise this repo"
@@ -80,17 +82,40 @@ EOF
 # internal `claude` call still resolves the real binary and never recurses.
 # ---------------------------------------------------------------------------
 
+alias_header='# Added by claudfeine — run your agent caffeinated (claudfeine --feine-help).'
+
+# True when the rc file already gives <name> a meaning: `alias name=...`, fish's
+# `alias name ...`, `function name` or `name()`.
+rc_defines() { # name rc
+  [ -f "$2" ] && grep -Eq "^[[:space:]]*(alias[[:space:]]+$1[=[:space:]]|function[[:space:]]+$1([[:space:](]|\$)|$1[[:space:]]*\(\))" "$2"
+}
+
+# Set $rc to the startup file of the interactive shell (FEINE_SHELL overrides,
+# for tests), or fail for a shell we don't know.
+find_rc() {
+  shell=${FEINE_SHELL:-${SHELL:-}}
+  case "${shell##*/}" in
+    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    bash) rc="$HOME/.bashrc" ;;
+    fish) rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
+    *)
+      warn "couldn't detect a supported shell (zsh/bash/fish) from '${shell:-unset}'."
+      return 1
+      ;;
+  esac
+}
+
 # Append `alias <name>='<wrapper>'` to the rc file — unless <wrapper> isn't on
-# PATH, or an alias for <name> already exists (we never clobber the user's). A
+# PATH, or <name> already has an alias or a function (we never clobber the user's). A
 # one-time header comment is written before the first alias; `alias_added` counts.
 add_alias() { # name wrapper rc
   command -v "$2" >/dev/null 2>&1 || return 0
-  if [ -f "$3" ] && grep -Eq "^[[:space:]]*alias[[:space:]]+$1=" "$3"; then
-    warn "an alias for '$1' already exists in $3 — leaving it untouched."
+  if rc_defines "$1" "$3"; then
+    warn "'$1' already has an alias or a function in $3 — leaving it untouched."
     return 0
   fi
   if [ "$alias_added" -eq 0 ]; then
-    printf '\n# Added by claudfeine — run your agent caffeinated (claudfeine --feine-help).\n' >>"$3"
+    printf '\n%s\n' "$alias_header" >>"$3"
   fi
   printf "alias %s='%s'\n" "$1" "$2" >>"$3"
   printf '%s: added  alias %s=%s  ->  %s\n' "$self" "$1" "$2" "$3"
@@ -104,20 +129,12 @@ install_alias() {
     exit 1
   fi
 
-  # Pick the rc file from the interactive shell (FEINE_SHELL overrides, for tests).
-  shell=${FEINE_SHELL:-${SHELL:-}}
-  case "${shell##*/}" in
-    zsh) rc="$HOME/.zshrc" ;;
-    bash) rc="$HOME/.bashrc" ;;
-    fish) rc="$HOME/.config/fish/config.fish" ;;
-    *)
-      warn "couldn't detect a supported shell (zsh/bash/fish) from '${shell:-unset}'."
-      printf '%s: add these lines to your shell startup file yourself:\n' "$self" >&2
-      if command -v claudfeine >/dev/null 2>&1; then printf "  alias claude='claudfeine'\n"; fi
-      if command -v codexfeine >/dev/null 2>&1; then printf "  alias codex='codexfeine'\n"; fi
-      exit 0
-      ;;
-  esac
+  if ! find_rc; then
+    printf '%s: add these lines to your shell startup file yourself:\n' "$self" >&2
+    if command -v claudfeine >/dev/null 2>&1; then printf "  alias claude='claudfeine'\n"; fi
+    if command -v codexfeine >/dev/null 2>&1; then printf "  alias codex='codexfeine'\n"; fi
+    exit 0
+  fi
 
   mkdir -p "$(dirname "$rc")" 2>/dev/null || true
 
@@ -128,13 +145,34 @@ install_alias() {
   if [ "$alias_added" -gt 0 ]; then
     printf '%s: restart your shell or run  . %s  to activate.\n' "$self" "$rc"
   else
-    printf '%s: nothing to add — the aliases are already in %s.\n' "$self" "$rc"
+    printf '%s: nothing to add to %s.\n' "$self" "$rc"
   fi
   exit 0
 }
 
+# --feine-uninstall-alias: remove what --feine-install-alias wrote (its comment,
+# the blank line before it and the aliases right after it) and nothing else.
+# Without it, `claude` stays an alias of a command that uninstalling removed.
+uninstall_alias() {
+  find_rc || exit 1
+  if ! grep -Fqx "$alias_header" "$rc" 2>/dev/null; then
+    printf '%s: nothing to remove — %s has no alias added by claudfeine.\n' "$self" "$rc"
+    exit 0
+  fi
+  kept=$(mktemp)
+  trap 'rm -f "$kept"' EXIT
+  FEINE_HEADER="$alias_header" awk '
+    $0 == ENVIRON["FEINE_HEADER"] { ours = 1; if (n && line[n] == "") n--; next }
+    ours && /^alias (claude=\047claudfeine\047|codex=\047codexfeine\047)$/ { next }
+    { ours = 0; line[++n] = $0 }
+    END { for (i = 1; i <= n; i++) print line[i] }' "$rc" >"$kept"
+  cat "$kept" >"$rc" # in place: the rc file may be a symlink to a dotfiles repository
+  printf '%s: removed the aliases from %s. Restart your shell, or run  unalias claude codex\n' "$self" "$rc"
+  exit 0
+}
+
 # ---------------------------------------------------------------------------
-# Own flags (the three we intercept; the --feine- namespace can't collide with
+# Own flags (the only ones we intercept; the --feine- namespace can't collide with
 # claude/codex flags). Handled before the agent check so they work even when the
 # agent isn't installed.
 # ---------------------------------------------------------------------------
@@ -149,6 +187,9 @@ case "${1:-}" in
     ;;
   --feine-install-alias)
     install_alias
+    ;;
+  --feine-uninstall-alias)
+    uninstall_alias
     ;;
 esac
 
@@ -176,20 +217,23 @@ case "$os" in
     exec caffeinate -dims "$target" "$@"
     ;;
   Linux)
-    if command -v systemd-inhibit >/dev/null 2>&1; then
+    # Each inhibitor is tried on `true` first: installed is not enough. Without
+    # a session bus (container, WSL) or the right to inhibit (SSH), it exits
+    # without ever starting the agent.
+    if systemd-inhibit --what=sleep:idle --who="$self" --why="$why" --mode=block true >/dev/null 2>&1; then
       exec systemd-inhibit \
         --what=sleep:idle \
         --who="$self" \
         --why="$why" \
         --mode=block \
         "$target" "$@"
-    elif command -v gnome-session-inhibit >/dev/null 2>&1; then
+    elif gnome-session-inhibit --inhibit suspend:idle --reason "$why" true >/dev/null 2>&1; then
       exec gnome-session-inhibit \
         --inhibit suspend:idle \
         --reason "$why" \
         "$target" "$@"
     else
-      warn "neither systemd-inhibit nor gnome-session-inhibit found — sleep will NOT be blocked."
+      warn "neither systemd-inhibit nor gnome-session-inhibit works here — sleep will NOT be blocked."
       exec "$target" "$@"
     fi
     ;;
