@@ -112,11 +112,12 @@ wrapper (and `codex` is `codexfeine`):
 claudfeine --feine-install-alias
 ```
 
-It appends — idempotently, and without touching an alias or a function you already have —
+It appends — idempotently, and without touching an alias or a function you already have, in
+that file or in a file it reads by a plain path (`. ~/.bash_aliases`) —
 
 ```sh
-alias claude='claudfeine'
-alias codex='codexfeine'
+alias claude='claudfeine' # added by claudfeine
+alias codex='codexfeine' # added by claudfeine
 ```
 
 to your shell's rc file (`~/.zshrc`, `~/.bashrc`, or `~/.config/fish/config.fish`, auto-detected
@@ -139,7 +140,9 @@ claudfeine --feine-uninstall-alias      # first, if you installed the aliases
 brew uninstall claudfeine codexfeine    # if installed via Homebrew
 ```
 
-Otherwise `claude` would still be an alias of a command that is gone.
+Otherwise `claude` would still be an alias of a command that is gone. Only the lines that the
+install wrote are removed; an alias of the wrappers that you wrote yourself stays, and is listed.
+If the startup file cannot be read or replaced, it is left as it was and the command fails.
 
 For a manual install, remove the symlinks you created.
 

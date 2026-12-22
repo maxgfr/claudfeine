@@ -184,7 +184,86 @@ run env PATH="$bin:/usr/bin:/bin" HOME="$home3" XDG_CONFIG_HOME="$home3/xdg" FEI
 eq "install-alias: leaves fish aliases and functions alone" "$before" "$(cat "$home3/xdg/fish/config.fish")"
 printf 'claude() { command claude --chrome "$@"; }\n' >"$home3/.bashrc"
 run env PATH="$bin:/usr/bin:/bin" HOME="$home3" FEINE_SHELL=bash "$SCRIPT" --feine-install-alias
+eq "install-alias: succeeds next to a claude() function" 0 "$RC"
+contains "install-alias: still adds the other alias" "alias codex='codexfeine'" "$(cat "$home3/.bashrc")"
 eq "install-alias: leaves a claude() function alone" 0 "$(grep -c 'alias claude=' "$home3/.bashrc" || true)"
+
+# defines <desc> <shell> <startup file>: the file gives claude a meaning
+defn=0
+defines() {
+  defn=$((defn + 1))
+  h="$tmp/def$defn"
+  mkdir -p "$h/.config/fish"
+  case "$2" in
+    fish) f="$h/.config/fish/config.fish" ;;
+    *) f="$h/.${2}rc" ;;
+  esac
+  printf '%s\n' "$3" >"$f"
+  run env PATH="$bin:/usr/bin:/bin" HOME="$h" FEINE_SHELL="$2" "$SCRIPT" --feine-install-alias
+  lacks "install-alias: keeps $1" "alias claude='claudfeine'" "$(cat "$f")"
+  contains "install-alias: says so for $1" "'claude' already has an alias or a function" "$OUT"
+}
+defines "the second alias of a line" bash "alias ll=ls claude='echo mine'"
+defines "an alias after another command" bash "true && alias claude=mine"
+defines "an alias on a continued line" bash "alias ll=ls \\
+  claude=mine"
+defines "an alias whose name is quoted" bash "alias 'claude=echo mine'"
+defines "an alias after a quoted #" bash "alias hash='echo # x' claude=mine"
+defines "an alias behind an option" zsh "alias -g claude=mine"
+defines "a function with spaces in its parentheses" bash "claude( ) { echo mine; }"
+defines "a function with its parentheses apart" bash "  claude (  ) { echo mine; }"
+defines "a function defined in a condition" bash "if true; then claude() { echo mine; }; fi"
+defines "a zsh function among several names" zsh "function other claude { echo mine; }"
+defines "an alias after a text with an apostrophe" bash "cat <<END
+don't
+END
+alias claude=mine"
+defines "a fish alias behind an option" fish "alias --save claude 'mine'"
+
+# what the startup file reads counts too
+home5="$tmp/home5"
+mkdir -p "$home5/.config/fish/functions"
+printf "if [ -f ~/.bash_aliases ]; then\n  . ~/.bash_aliases\nfi\n" >"$home5/.bashrc"
+printf "alias claude=mine\n" >"$home5/.bash_aliases"
+run env PATH="$bin:/usr/bin:/bin" HOME="$home5" FEINE_SHELL=bash "$SCRIPT" --feine-install-alias
+lacks "install-alias: keeps an alias of a sourced file" "alias claude=" "$(cat "$home5/.bashrc")"
+contains "install-alias: names the sourced file" ".bash_aliases" "$OUT"
+printf "function claude\nend\n" >"$home5/.config/fish/functions/claude.fish"
+run env PATH="$bin:/usr/bin:/bin" HOME="$home5" FEINE_SHELL=fish "$SCRIPT" --feine-install-alias
+lacks "install-alias: keeps an autoloaded fish function" "alias claude=" "$(cat "$home5/.config/fish/config.fish")"
+
+# what only looks like a definition does not count
+home6="$tmp/home6"
+mkdir -p "$home6"
+cat >"$home6/.bashrc" <<'EOF'
+# alias claude=old
+alias cc='claude --continue' # claude() was here
+alias claudex=x my-claude=y
+export CLAUDE=1
+claude --version >/dev/null 2>&1
+other() { claude "$@"; }
+EOF
+cp "$home6/.bashrc" "$home6/before"
+run env PATH="$bin:/usr/bin:/bin" HOME="$home6" FEINE_SHELL=bash "$SCRIPT" --feine-install-alias
+contains "install-alias: comments and mentions are not definitions" "alias claude='claudfeine'" "$(cat "$home6/.bashrc")"
+
+# bash itself, on the report's own example: both meanings stay
+if command -v bash >/dev/null 2>&1; then
+  printf "alias ll=ls claude='echo mine'\ncodex( ) { echo custom; }\n" >"$home6/.bashrc"
+  run env PATH="$bin:/usr/bin:/bin" HOME="$home6" FEINE_SHELL=bash "$SCRIPT" --feine-install-alias
+  OUT=$(HOME="$home6" bash --norc -c 'shopt -s expand_aliases; . ~/.bashrc; alias claude; type codex; alias codex' 2>&1) || true
+  contains "install-alias: bash still sees the user's alias" "alias claude='echo mine'" "$OUT"
+  contains "install-alias: bash still sees the user's function" "echo custom" "$OUT"
+  lacks "install-alias: bash sees no wrapper" "codexfeine" "$OUT"
+fi
+
+# the printed command works as it is, spaces and quotes included
+mkdir -p "$tmp/space d'ir"
+run env PATH="$bin:/usr/bin:/bin" HOME="$home6" ZDOTDIR="$tmp/space d'ir" FEINE_SHELL=zsh "$SCRIPT" --feine-install-alias
+activate=$(printf '%s\n' "$OUT" | sed -n 's/.*restart your shell or run  \(.*\)  to activate.*/\1/p')
+run env PATH="$bin:/usr/bin:/bin" sh -c "$activate && alias claude"
+contains "install-alias: the printed command activates the aliases" "claudfeine" "$OUT"
+eq "install-alias: the printed command succeeds" 0 "$RC"
 
 # --- 8. uninstall-alias: the rc file is back to what it was -----------------
 home4="$tmp/home4"
@@ -194,6 +273,9 @@ cp "$home4/dotfiles/zshrc" "$home4/before"
 ln -s dotfiles/zshrc "$home4/.zshrc"
 feine4() { run env PATH="$bin:/usr/bin:/bin" HOME="$home4" ZDOTDIR='' FEINE_SHELL=zsh "$SCRIPT" "$@"; }
 feine4 --feine-install-alias
+eq "uninstall-alias: the aliases are there first" 2 "$(grep -c "^alias c[lo].*feine'" "$home4/.zshrc")"
+if [ -L "$home4/.zshrc" ]; then link=yes; else link=no; fi
+eq "install-alias: keeps a symlinked rc file a symlink" yes "$link"
 feine4 --feine-uninstall-alias
 eq "uninstall-alias: exit 0" 0 "$RC"
 if cmp -s "$home4/before" "$home4/dotfiles/zshrc"; then same=yes; else same=no; fi
@@ -205,6 +287,106 @@ contains "uninstall-alias: a second run has nothing to do" "nothing to remove" "
 printf "alias claude='claudfeine'\n" >>"$home4/.zshrc"
 feine4 --feine-uninstall-alias
 eq "uninstall-alias: leaves an alias the user wrote" 1 "$(grep -c 'alias claude=' "$home4/.zshrc")"
+contains "uninstall-alias: and mentions it" "alias claude='claudfeine'" "$OUT"
+
+# only what was installed goes, wherever it is now
+mkdir -p "$tmp/one" "$tmp/home7"
+for tool in claude caffeinate claudfeine; do cp -P "$bin/$tool" "$tmp/one/$tool"; done
+feine7() { run env PATH="$1:/usr/bin:/bin" HOME="$tmp/home7" FEINE_SHELL=bash "$SCRIPT" "$2"; }
+echo "export A=1" >"$tmp/home7/.bashrc"
+chmod 640 "$tmp/home7/.bashrc"
+feine7 "$tmp/one" --feine-install-alias
+lacks "install-alias: skips the wrapper that is not on PATH" "codex" "$(cat "$tmp/home7/.bashrc")"
+echo "alias codex='codexfeine'" >>"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-uninstall-alias
+eq "uninstall-alias: leaves the alias added by hand after ours" "export A=1
+alias codex='codexfeine'" "$(cat "$tmp/home7/.bashrc")"
+eq "uninstall-alias: keeps the file mode" "$tmp/home7/.bashrc" "$(find "$tmp/home7/.bashrc" -perm 640)"
+contains "uninstall-alias: tells how to drop the one it removed" "unalias claude" "$OUT"
+lacks "uninstall-alias: and only that one" "unalias claude codex" "$OUT"
+
+echo "export A=1" >"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-install-alias
+awk '/^alias codex/ { print "# my note" } { print }' "$tmp/home7/.bashrc" >"$tmp/noted"
+cp "$tmp/noted" "$tmp/home7/.bashrc"
+feine7 "$bin" --feine-uninstall-alias
+eq "uninstall-alias: removes both aliases around a comment, not the comment" "export A=1
+# my note" "$(cat "$tmp/home7/.bashrc")"
+
+# files written before the aliases were marked
+old_header='# Added by claudfeine — run your agent caffeinated (claudfeine --feine-help).'
+printf "export A=1\n\n%s\nalias claude='claudfeine'\nalias codex='codexfeine'\nexport B=2" "$old_header" >"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-uninstall-alias
+eq "uninstall-alias: removes what an earlier version wrote" 0 "$RC"
+printf "export A=1\nexport B=2" >"$tmp/expected"
+if cmp -s "$tmp/expected" "$tmp/home7/.bashrc"; then same=yes; else same=no; fi
+eq "uninstall-alias: and adds no newline at the end" yes "$same"
+printf "%s\nalias claude='claudfeine'\n# my note\nalias codex='codexfeine'\n" "$old_header" >"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-uninstall-alias
+eq "uninstall-alias: an alias it cannot attribute is an incomplete removal" 1 "$RC"
+contains "uninstall-alias: which it names" "alias codex='codexfeine'" "$OUT"
+feine7 "$bin" --feine-uninstall-alias
+contains "uninstall-alias: again on the next run" "alias codex='codexfeine'" "$OUT"
+
+# a failure leaves the startup file as it was, byte for byte
+fails() { # desc action command-to-break stub-body
+  mkdir -p "$tmp/broken"
+  rm -f "$tmp/broken"/*
+  printf '#!/bin/sh\n%s\n' "$4" >"$tmp/broken/$3"
+  chmod +x "$tmp/broken/$3"
+  cp "$tmp/home7/.bashrc" "$tmp/before7"
+  run env PATH="$tmp/broken:$bin:/usr/bin:/bin" HOME="$tmp/home7" FEINE_SHELL=bash "$SCRIPT" "$2"
+  if cmp -s "$tmp/before7" "$tmp/home7/.bashrc"; then same=yes; else same=no; fi
+  eq "$1: the file is untouched" yes "$same"
+  if [ "$RC" -ne 0 ]; then ok "$1: it is an error"; else no "$1: it is an error" "not 0" "$RC"; fi
+  lacks "$1: no success is claimed" "removed the" "$OUT"
+  lacks "$1: no activation is suggested" "to activate" "$OUT"
+  eq "$1: nothing is left beside it" ".bashrc" "$(ls -A "$tmp/home7")"
+}
+for action in install uninstall; do
+  echo "export A=1" >"$tmp/home7/.bashrc"
+  [ "$action" = install ] || feine7 "$bin" --feine-install-alias
+  fails "$action-alias with a failing awk" "--feine-$action-alias" awk 'exit 2'
+  fails "$action-alias with a failing cp" "--feine-$action-alias" cp 'exit 1'
+  fails "$action-alias with a failing mv" "--feine-$action-alias" mv 'exit 1'
+  fails "$action-alias with a failing mktemp" "--feine-$action-alias" mktemp 'exit 1'
+done
+echo "export A=1" >"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-install-alias
+# shellcheck disable=SC2016  # the stub's own variables
+fails "uninstall-alias with a short write" --feine-uninstall-alias awk 'case "$*" in *drop=*) echo "export"; exit 0 ;; esac
+exec /usr/bin/awk "$@"'
+# whether cat is needed or not, all or nothing
+echo "export A=1" >"$tmp/home7/.bashrc"
+feine7 "$bin" --feine-install-alias
+fails_not=$(cat "$tmp/home7/.bashrc")
+printf '#!/bin/sh\nexit 1\n' >"$tmp/broken/cat"
+rm "$tmp/broken/awk"
+chmod +x "$tmp/broken/cat"
+run env PATH="$tmp/broken:$bin:/usr/bin:/bin" HOME="$tmp/home7" FEINE_SHELL=bash "$SCRIPT" --feine-uninstall-alias
+case "$RC:$(cat "$tmp/home7/.bashrc")" in
+  "0:export A=1" | "1:$fails_not") ok "uninstall-alias with a failing cat: no content is lost" ;;
+  *) no "uninstall-alias with a failing cat: no content is lost" "all or nothing" "$RC:$(cat "$tmp/home7/.bashrc")" ;;
+esac
+echo "a file, not a directory" >"$tmp/no-dir"
+run env PATH="$bin:/usr/bin:/bin" HOME="$tmp/no-dir" FEINE_SHELL=bash "$SCRIPT" --feine-install-alias
+eq "install-alias: a startup file that cannot be created is an error" 1 "$RC"
+contains "install-alias: which it reports" "could not change" "$OUT"
+rm "$tmp/home7/.bashrc"
+feine7 "$bin" --feine-uninstall-alias
+eq "uninstall-alias: no startup file, nothing to remove" 0 "$RC"
+feine7 "$bin" --feine-install-alias
+chmod 000 "$tmp/home7/.bashrc"
+if [ -r "$tmp/home7/.bashrc" ]; then
+  echo "skip - unreadable startup file: running as root"
+else
+  for action in install uninstall; do
+    feine7 "$bin" "--feine-$action-alias"
+    eq "$action-alias: an unreadable startup file is an error" 1 "$RC"
+    contains "$action-alias: which says why" "cannot read" "$OUT"
+  done
+fi
+chmod 600 "$tmp/home7/.bashrc"
 
 # --- 9. Linux inhibitors (uname is stubbed: runs on any OS) -----------------
 lin="$tmp/lin"

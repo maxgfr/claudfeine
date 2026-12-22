@@ -85,10 +85,110 @@ EOF
 
 alias_header='# Added by claudfeine — run your agent caffeinated (claudfeine --feine-help).'
 
-# True when the rc file already gives <name> a meaning: `alias name=...`, fish's
-# `alias name ...`, `function name` or `name()`.
+# Ends each alias line, so that uninstalling knows ours from the user's.
+alias_mark='# added by claudfeine'
+
+# Print the startup file that already gives <name> a meaning, if any: an alias or a
+# function in <rc>, in a file that it reads by a plain path, or in fish's own
+# directories. The files are read as the shell would (words, quotes, comments,
+# several commands or aliases on a line), but nothing in them is run.
+#
+# Every file is read twice: once with quotes that may span lines, once starting
+# afresh on each line, so that a lone apostrophe in a here-document hides nothing.
 rc_defines() { # name rc
-  [ -f "$2" ] && grep -Eq "^[[:space:]]*(alias[[:space:]]+$1[=[:space:]]|function[[:space:]]+$1([[:space:](]|\$)|$1[[:space:]]*\(\))" "$2"
+  set -- "$1" "$2" "${2%/*}"
+  case "$2" in
+    */config.fish)
+      if [ -e "$3/functions/$1.fish" ]; then
+        printf '%s\n' "$3/functions/$1.fish"
+        return 0
+      fi
+      for f in "$3"/conf.d/*.fish; do
+        [ ! -f "$f" ] || set -- "$@" "$f"
+      done
+      ;;
+  esac
+  name=$1 rc_file=$2
+  shift 3
+  LC_ALL=C FEINE_NAME="$name" awk '
+    function expand(p,   v, i) {
+      if (p ~ /^~\//) p = ENVIRON["HOME"] substr(p, 2)
+      while (match(p, /\$(HOME|ZDOTDIR|XDG_CONFIG_HOME)|\$\{(HOME|ZDOTDIR|XDG_CONFIG_HOME)\}/)) {
+        v = substr(p, RSTART, RLENGTH); gsub(/[${}]/, "", v)
+        if (ENVIRON[v] == "" || ENVIRON[v] ~ /\$/) return ""
+        p = substr(p, 1, RSTART - 1) ENVIRON[v] substr(p, RSTART + RLENGTH)
+      }
+      return p
+    }
+    # A word ends: what it means depends on the command it belongs to.
+    function word() {
+      if (!has) return
+      if (w ~ /^(aliases|functions|BASH_ALIASES)\[/ && index(w, "[" name "]=")) found = 1
+      if (cmd == "alias") {
+        if (index(w, name "=") == 1 || bare) found = 1 # bare: fish, "alias name value"
+        if (w !~ /^-/ && !args++ && w == name) bare = 1
+      } else if (cmd == "function") {
+        if (w == name) found = 1
+        if (w == "{" || w ~ /^-/) cmd = "other"
+      } else if (cmd == "source") {
+        if ((w = expand(w)) ~ /^\// && !(w in seen) && count < 100) { seen[w] = 1; file[++count] = w }
+        cmd = "other"
+      } else if (w == "alias" || w == "function") {
+        cmd = w; args = bare = 0
+      } else if (cmd == "" && (w == "." || w == "source")) cmd = "source"
+      else if (w !~ /^(then|do|else|if|elif|while|until|!|\{|and|or|begin|builtin|command)$/) cmd = "other"
+      last = w; w = ""; has = 0
+    }
+    function operator(c) {
+      word()
+      if (c == "(") { open = (last == name); if (!open) cmd = "" }
+      else if (c == ")" && open) found = 1
+      else { cmd = ""; open = 0 }
+      last = ""
+    }
+    function scan(line,   i, n, c) {
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (quote != "") {
+          if (c == "\\" && quote != "\047") { w = w substr(line, ++i, 1); continue }
+          if (c == (quote == "$" ? "\047" : quote)) quote = ""
+          else w = w c
+        } else if (c == "\\") {
+          if (i == n) return # the command goes on
+          w = w substr(line, ++i, 1); has = 1
+        } else if (c == "\047" || c == "\"") {
+          quote = c; has = 1
+          if (c == "\047" && w ~ /\$$/) quote = "$"
+        } else if (c == " " || c == "\t" || c == "\r") {
+          word()
+        } else if (c == "#" && !has) break
+        else if (index(";&|()", c)) operator(c)
+        else { w = w c; has = 1 }
+        if (has) open = 0
+      }
+      if (quote == "") operator("\n")
+    }
+    function reset() { quote = w = cmd = last = ""; has = args = bare = open = 0 }
+    BEGIN {
+      name = ENVIRON["FEINE_NAME"]
+      for (count = 1; count < ARGC; count++) { file[count] = ARGV[count]; seen[ARGV[count]] = 1 }
+      count--
+      for (f = 1; f <= count && !found; f++) {
+        n = 0
+        while ((getline text < file[f]) > 0) line[++n] = text
+        close(file[f])
+        for (pass = 1; pass <= 2; pass++) {
+          reset()
+          for (i = 1; i <= n; i++) {
+            if (pass == 2 && quote != "") reset()
+            scan(line[i])
+          }
+        }
+        if (found) print file[f]
+      }
+      exit
+    }' "$rc_file" "$@"
 }
 
 # Set $rc to the startup file of the interactive shell (FEINE_SHELL overrides,
@@ -106,21 +206,65 @@ find_rc() {
   esac
 }
 
-# Append `alias <name>='<wrapper>'` to the rc file — unless <wrapper> isn't on
-# PATH, or <name> already has an alias or a function (we never clobber the user's). A
-# one-time header comment is written before the first alias; `alias_added` counts.
-add_alias() { # name wrapper rc
+# Start replacing $rc: set $real to the file it is, behind any symlinks (dotfiles
+# repositories), and $new to a copy beside it, with its mode. The new content is
+# written there, then finish_rc renames it over the file: whatever fails before
+# that leaves the startup file as it was.
+start_rc() {
+  real=$rc
+  while [ -L "$real" ]; do
+    link=$(readlink "$real") || rc_failed
+    case "$link" in
+      /*) real=$link ;;
+      *) real=${real%/*}/$link ;;
+    esac
+  done
+  new=$(mktemp "${real%/*}/.claudfeine.XXXXXX") || rc_failed
+  trap 'rm -f "$new"' EXIT
+  trap 'exit 1' HUP INT TERM
+  cp -p "$real" "$new" || rc_failed
+}
+
+finish_rc() { # expected size of the new content
+  [ "$(($(wc -c <"$new")))" -eq "$1" ] || rc_failed
+  mv -f "$new" "$real" || rc_failed
+  trap - EXIT
+}
+
+rc_failed() {
+  warn "could not change $rc — it is as it was."
+  exit 1
+}
+
+# The rc file must be one we can read: guessing what it holds would lose it.
+check_rc() {
+  if [ -d "$rc" ] || [ ! -r "$rc" ]; then
+    warn "cannot read $rc — nothing changed."
+    exit 1
+  fi
+}
+
+# Quote a path for the shell when it needs it.
+quote() {
+  case "$1" in
+    *[!A-Za-z0-9_./~+@%-]*) printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Add `alias <name>='<wrapper>'` to $block, what goes at the end of the rc file —
+# unless <wrapper> isn't on PATH, or <name> already has an alias or a function (we
+# never clobber the user's). $added lists the names.
+add_alias() { # name wrapper
   command -v "$2" >/dev/null 2>&1 || return 0
-  if rc_defines "$1" "$3"; then
-    warn "'$1' already has an alias or a function in $3 — leaving it untouched."
+  where=$(rc_defines "$1" "$rc") || rc_failed
+  if [ -n "$where" ]; then
+    warn "'$1' already has an alias or a function in $where — leaving it untouched."
     return 0
   fi
-  if [ "$alias_added" -eq 0 ]; then
-    printf '\n%s\n' "$alias_header" >>"$3"
-  fi
-  printf "alias %s='%s'\n" "$1" "$2" >>"$3"
-  printf '%s: added  alias %s=%s  ->  %s\n' "$self" "$1" "$2" "$3"
-  alias_added=$((alias_added + 1))
+  block="$block
+alias $1='$2' $alias_mark"
+  added="$added $1=$2"
 }
 
 install_alias() {
@@ -138,37 +282,99 @@ install_alias() {
   fi
 
   mkdir -p "$(dirname "$rc")" 2>/dev/null || true
+  [ -e "$rc" ] || printf '' >>"$rc" || rc_failed
+  check_rc
 
-  alias_added=0
-  add_alias claude claudfeine "$rc"
-  add_alias codex codexfeine "$rc"
-
-  if [ "$alias_added" -gt 0 ]; then
-    printf '%s: restart your shell or run  . %s  to activate.\n' "$self" "$rc"
-  else
+  block="
+$alias_header"
+  added=''
+  add_alias claude claudfeine
+  add_alias codex codexfeine
+  if [ -z "$added" ]; then
     printf '%s: nothing to add to %s.\n' "$self" "$rc"
+    exit 0
   fi
+
+  start_rc
+  # A last line without a newline would swallow the first of ours.
+  [ -z "$(tail -c 1 "$new")" ] || block="
+$block"
+  size=$(($(wc -c <"$real") + $(printf '%s\n' "$block" | wc -c)))
+  printf '%s\n' "$block" >>"$new" || rc_failed
+  finish_rc "$size"
+  for pair in $added; do
+    printf '%s: added  alias %s  ->  %s\n' "$self" "$pair" "$rc"
+  done
+  printf '%s: restart your shell or run  . %s  to activate.\n' "$self" "$(quote "$rc")"
   exit 0
 }
 
-# --feine-uninstall-alias: remove what --feine-install-alias wrote (its comment,
-# the blank line before it and the aliases right after it) and nothing else.
-# Without it, `claude` stays an alias of a command that uninstalling removed.
+# --feine-uninstall-alias: remove what --feine-install-alias wrote (its comment, the
+# blank line before it, and the aliases that carry our mark, wherever they are now)
+# and nothing else. Versions up to 1.1.1 did not mark the aliases: those are the
+# ones right after the comment. Without it, `claude` stays an alias of a command
+# that uninstalling removed.
 uninstall_alias() {
   find_rc || exit 1
-  if ! grep -Fqx "$alias_header" "$rc" 2>/dev/null; then
-    printf '%s: nothing to remove — %s has no alias added by claudfeine.\n' "$self" "$rc"
+  if [ ! -e "$rc" ]; then
+    printf '%s: nothing to remove — there is no %s.\n' "$self" "$rc"
     exit 0
   fi
-  kept=$(mktemp)
-  trap 'rm -f "$kept"' EXIT
-  FEINE_HEADER="$alias_header" awk '
-    $0 == ENVIRON["FEINE_HEADER"] { ours = 1; if (n && line[n] == "") n--; next }
-    ours && /^alias (claude=\047claudfeine\047|codex=\047codexfeine\047)$/ { next }
-    { ours = 0; line[++n] = $0 }
-    END { for (i = 1; i <= n; i++) print line[i] }' "$rc" >"$kept"
-  cat "$kept" >"$rc" # in place: the rc file may be a symlink to a dotfiles repository
-  printf '%s: removed the aliases from %s. Restart your shell, or run  unalias claude codex\n' "$self" "$rc"
+  check_rc
+
+  # "drop <line>...", their "size", the "names" they gave, "unmarked" when a block
+  # has no mark, and "left <line>: <text>" for each alias of ours that stays.
+  plan=$(LC_ALL=C FEINE_HEADER="$alias_header" FEINE_MARK="$alias_mark" awk '
+    function remove(i) { if (!(i in gone)) { gone[i] = 1; drop = drop " " i; size += length(line[i]) + 1 } }
+    function ours(i, end) {
+      if (line[i] == "alias claude=\047claudfeine\047" end) return "claude"
+      if (line[i] == "alias codex=\047codexfeine\047" end) return "codex"
+      return ""
+    }
+    { line[NR] = $0 }
+    END {
+      mark = " " ENVIRON["FEINE_MARK"]
+      for (i = 1; i <= NR; i++) if ((name = ours(i, mark)) != "") { marked[i] = 1; remove(i); names = names " " name }
+      for (i = 1; i <= NR; i++) if (line[i] == ENVIRON["FEINE_HEADER"]) {
+        remove(i)
+        if (i > 1 && line[i - 1] == "") remove(i - 1)
+        for (j = i + 1; j <= NR && line[j] != ENVIRON["FEINE_HEADER"] && !(j in marked); j++);
+        if (j in marked) continue
+        print "unmarked"
+        for (j = i + 1; (name = ours(j, "")) != ""; j++) { remove(j); names = names " " name }
+      }
+      print "drop" drop; print "size " size + 0; print "names" names
+      for (i = 1; i <= NR; i++) if (!(i in gone) && line[i] ~ /^[ \t]*alias .*(claud|codex)feine/) print "left " i ": " line[i]
+    }' "$rc") || rc_failed
+  field() { printf '%s\n' "$plan" | sed -n "s/^$1 //p"; }
+  drop=$(field drop)
+  names=$(field names)
+  left=$(field left)
+
+  if [ -n "$drop" ]; then
+    start_rc
+    # A last line without a newline stays without one.
+    end=1
+    [ -z "$(tail -c 1 "$real")" ] || end=0
+    size=$(($(wc -c <"$real") - $(field size)))
+    LC_ALL=C awk -v drop=" $drop " -v end="$end" '
+      index(drop, " " NR " ") { next }
+      { printf "%s%s", sep, $0; sep = "\n" }
+      END { if (end) printf "%s", sep }' "$real" >"$new" || rc_failed
+    finish_rc "$size"
+    printf '%s: removed the aliases from %s. Restart your shell' "$self" "$rc"
+    case "$rc:$names" in
+      *:) printf '.\n' ;;
+      */config.fish:*) printf ', or run  functions -e %s\n' "$names" ;;
+      *) printf ', or run  unalias %s\n' "$names" ;;
+    esac
+  else
+    printf '%s: nothing to remove — %s has no alias added by claudfeine.\n' "$self" "$rc"
+  fi
+  [ -n "$left" ] || exit 0
+  warn "these lines of $rc stay, since they may be yours. Delete them if you no longer want them:"
+  printf '%s\n' "$left" | sed 's/^/  /' >&2
+  case "$plan" in unmarked*) exit 1 ;; esac
   exit 0
 }
 
