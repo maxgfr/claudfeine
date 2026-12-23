@@ -131,6 +131,10 @@ lines]' "$OUT"
 contains "passthrough: caffeinate runs the agent" "caffeinate -dims claude foo" "$(cat "$tmp/mac.log")"
 eq "passthrough: exit 0 forwarded" 0 "$RC"
 
+run env PATH="$mac:$bin:/usr/bin:/bin" INHIBIT_LOG="$tmp/screen.log" FEINE_DISPLAY_SLEEP=1 "$SCRIPT" foo
+eq "screen: FEINE_DISPLAY_SLEEP=1 still runs the agent" "STUB:[foo]" "$OUT"
+contains "screen: caffeinate lets the display sleep" "caffeinate -ims claude foo" "$(cat "$tmp/screen.log")"
+
 run env PATH="$bin:/usr/bin:/bin" STUB_EXIT=42 "$SCRIPT" hi
 eq "passthrough: exit 42 forwarded" 42 "$RC"
 
@@ -399,6 +403,7 @@ for tool in systemd-inhibit gnome-session-inhibit; do
   cat >"$lin/$tool" <<'EOF'
 #!/bin/sh
 tool=${0##*/}
+echo "$tool $*" >"$INHIBIT_LOG.asked"
 while [ $# -gt 0 ]; do
   case "$1" in
     --inhibit | --reason) shift 2 ;;
@@ -458,6 +463,13 @@ eq "linux: the agent runs once, with its arguments" "STUB:[a][b c]" "$OUT"
 eq "linux: exit code forwarded" 7 "$RC"
 eq "linux: systemd-inhibit holds the lock while the agent runs" "systemd-inhibit agent" "$(during_agent)"
 if released systemd-inhibit; then ok "linux: the lock ends with the agent"; else no "linux: the lock ends with the agent" released "$(cat "$tmp/inhibit.log")"; fi
+contains "linux: the screen is kept on" "--what=sleep:idle " "$(cat "$tmp/inhibit.log.asked")"
+export FEINE_DISPLAY_SLEEP=1
+linux "" a
+contains "linux: FEINE_DISPLAY_SLEEP=1 lets the screen turn off" "--what=sleep " "$(cat "$tmp/inhibit.log.asked")"
+linux "systemd-inhibit" a
+contains "linux: with gnome-session-inhibit too" "--inhibit suspend " "$(cat "$tmp/inhibit.log.asked")"
+unset FEINE_DISPLAY_SLEEP
 linux "systemd-inhibit" a "b c"
 eq "linux: a refused systemd-inhibit does not stop the agent" "STUB:[a][b c]" "$OUT"
 eq "linux: gnome-session-inhibit holds the lock instead" "gnome-session-inhibit agent" "$(during_agent)"

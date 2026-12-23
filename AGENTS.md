@@ -15,7 +15,8 @@ duration of the session, then releasing the keep-awake assertion automatically.
   `FEINE_TARGET`). macOS uses `caffeinate -dims`; Linux uses `systemd-inhibit` (then
   `gnome-session-inhibit`, then a warned plain run), held by a background process that watches the
   agent's process id. It `exec`s the agent so the exit code is preserved and the assertion
-  releases when the agent process ends.
+  releases when the agent process ends. `FEINE_DISPLAY_SLEEP=1` leaves the screen out of it, on the
+  three systems.
 - `codexfeine` — a symlink to `claudfeine` (basename dispatch).
 - `windows/_feine.ps1` — shared PowerShell core (`SetThreadExecutionState` + `finally`
   release + UTF-8). `windows/{claudfeine,codexfeine}.ps1` are thin entrypoints; `*.cmd` are

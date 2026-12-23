@@ -103,6 +103,19 @@ These `--feine-` flags are the **only** flags the wrapper
 interprets (the namespace can't collide with the agent's flags). Everything else is
 passed through unchanged.
 
+### Let the screen turn off
+
+The screen stays on too, so that you can watch the session. For a long run that nobody watches,
+set `FEINE_DISPLAY_SLEEP=1`: the screen turns off and locks as usual, and only the machine is kept
+awake.
+
+```sh
+FEINE_DISPLAY_SLEEP=1 claudfeine -p "run the whole migration"
+export FEINE_DISPLAY_SLEEP=1       # in your shell's startup file: for every session
+```
+
+On Windows: `$env:FEINE_DISPLAY_SLEEP = '1'`.
+
 ## Make `claude` always caffeinated
 
 Prefer not to type the `claudfeine` prefix? Add a shell alias so `claude` *is* the caffeinated

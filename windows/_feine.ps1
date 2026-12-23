@@ -45,6 +45,7 @@ Usage:
   $Name --feine-help             print this help and exit
 
 Every other argument is passed straight through to $Target.
+FEINE_DISPLAY_SLEEP=1 in the environment lets the screen turn off; the machine stays awake.
 It prevents sleep, NOT a power cut - commit your progress on long tasks.
 "@
                 $global:FeineExitCode = 0
@@ -73,10 +74,13 @@ public static extern uint SetThreadExecutionState(uint esFlags);
     $ES_SYSTEM_REQUIRED = [uint32]1     # 0x00000001
     $ES_DISPLAY_REQUIRED = [uint32]2    # 0x00000002
 
+    # FEINE_DISPLAY_SLEEP=1: the screen turns off as usual, only the machine stays awake.
+    $state = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED
+    if ($env:FEINE_DISPLAY_SLEEP -ne '1') { $state = $state -bor $ES_DISPLAY_REQUIRED }
+
     $global:FeineExitCode = 1
     try {
-        $previous = [Feine.Power]::SetThreadExecutionState(
-            $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED)
+        $previous = [Feine.Power]::SetThreadExecutionState($state)
         # Zero means that Windows refused. On stderr: stdout is the agent's.
         if ($previous -eq 0) {
             [Console]::Error.WriteLine("${Name}: Windows refused to stay awake - sleep will NOT be blocked.")

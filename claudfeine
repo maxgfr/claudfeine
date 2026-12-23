@@ -69,6 +69,7 @@ Usage:
   ${self} --feine-uninstall-alias       remove the aliases added by --feine-install-alias
 
 Every other argument is passed straight through to ${target}.
+FEINE_DISPLAY_SLEEP=1 in the environment lets the screen turn off; the machine stays awake.
 Example:  ${self} --continue        ${self} -p "summarise this repo"
 
 It prevents sleep, NOT a power cut — commit your progress on long tasks.
@@ -444,17 +445,25 @@ hold_lock() { # inhibitor and its options
 os=$(uname -s 2>/dev/null || echo unknown)
 why="${target} session running (claudfeine)"
 
+# FEINE_DISPLAY_SLEEP=1: the screen turns off (and locks) as usual, for a run nobody
+# watches. Only the machine is kept awake.
+if [ "${FEINE_DISPLAY_SLEEP:-}" = 1 ]; then
+  mac_flags=-ims systemd_what=sleep gnome_what=suspend
+else
+  mac_flags=-dims systemd_what=sleep:idle gnome_what=suspend:idle
+fi
+
 case "$os" in
   Darwin)
     # -d display  -i idle system  -m disk  -s system sleep (AC). Holds for the
     # utility's lifetime, then releases automatically.
-    exec caffeinate -dims "$target" "$@"
+    exec caffeinate "$mac_flags" "$target" "$@"
     ;;
   Linux)
     # Installed is not enough: without a session bus (container, WSL) or the right
     # to inhibit (SSH), an inhibitor exits without ever running its command.
-    if ! hold_lock systemd-inhibit --what=sleep:idle --who="$self" --why="$why" --mode=block &&
-      ! hold_lock gnome-session-inhibit --inhibit suspend:idle --reason "$why"; then
+    if ! hold_lock systemd-inhibit --what="$systemd_what" --who="$self" --why="$why" --mode=block &&
+      ! hold_lock gnome-session-inhibit --inhibit "$gnome_what" --reason "$why"; then
       warn "neither systemd-inhibit nor gnome-session-inhibit works here — sleep will NOT be blocked."
     fi
     exec "$target" "$@"
