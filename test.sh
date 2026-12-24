@@ -6,8 +6,9 @@
 
 set -eu
 
-# The tests write rc files: never follow the developer's own locations.
-unset ZDOTDIR XDG_CONFIG_HOME FEINE_TARGET FEINE_SHELL
+# The tests write rc files: never follow the developer's own locations. Nor their
+# settings, which the README suggests to export in every shell.
+unset ZDOTDIR XDG_CONFIG_HOME FEINE_TARGET FEINE_SHELL FEINE_DISPLAY_SLEEP
 
 here=$(cd "$(dirname "$0")" && pwd)
 SCRIPT="$here/claudfeine"
